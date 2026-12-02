@@ -125,10 +125,14 @@ jobs:
           # validasi keras: nilai di luar rentang = gagal sekarang, bukan saat live
           case "$MODE" in video_loop|audio_plus_image|playlist|video_plus_audio) ;; *) echo "::error::mode tidak valid: $MODE"; exit 1;; esac
           if [ "$HANDOFF" -lt 60 ] || [ "$HANDOFF" -gt 350 ]; then echo "::error::handoff_minutes harus 60..350"; exit 1; fi
+          ROTATE="$(get '.audio_rotate_daily')";           ROTATE="${ROTATE:-false}"
+          ROT_OFFSET="$(get '.audio_rotate_offset')"
+          case "$ROT_OFFSET" in ''|*[!0-9]*) ROT_OFFSET=0;; esac
           W="${RES%x*}"; H="${RES#*x}"
           {
             echo "mode=$MODE"; echo "width=$W"; echo "height=$H"; echo "fps=$FPS"
             echo "vbr=$VBR"; echo "abr=$ABR"; echo "loudnorm=$LOUDNORM"; echo "handoff=$HANDOFF"
+            echo "rotate=$ROTATE"; echo "rot_offset=$ROT_OFFSET"
           } >> "$GITHUB_OUTPUT"
           echo "Mode=$MODE Resolusi=${W}x${H}@${FPS} VBR=$VBR ABR=$ABR loudnorm=$LOUDNORM handoff=${HANDOFF}m"
 
@@ -282,6 +286,8 @@ jobs:
           ABR: ${{ steps.cfg.outputs.abr }}
           LOUDNORM: ${{ steps.cfg.outputs.loudnorm }}
           HANDOFF: ${{ steps.cfg.outputs.handoff }}
+          ROTATE: ${{ steps.cfg.outputs.rotate }}
+          ROT_OFFSET: ${{ steps.cfg.outputs.rot_offset }}
         run: |
           set -uo pipefail
           RTMP="rtmp://a.rtmp.youtube.com/live2/${KEY}"
@@ -317,7 +323,13 @@ jobs:
               # banyak file DIGABUNG DULU jadi satu (stream_loop pada concat
               # terbukti tidak mengulang — pelajaran KM LiveStudio), baru di-loop.
               mapfile -t AUDLIST < /tmp/audio_files.txt
-              if [ "${#AUDLIST[@]}" -eq 1 ]; then
+              if [ "$ROTATE" = "true" ] && [ "${#AUDLIST[@]}" -gt 1 ]; then
+                # Rotasi harian: satu file audio per hari, bergilir menurut
+                # tanggal WIB (epoch + 7 jam). File terurut nama (audio-01, 02, ...).
+                IDX=$(( ( ($(date +%s) + 25200) / 86400 + ROT_OFFSET ) % ${#AUDLIST[@]} ))
+                AUDIO="${AUDLIST[$IDX]}"
+                echo "Rotasi harian: hari ini memakai audio index $IDX -> $AUDIO"
+              elif [ "${#AUDLIST[@]}" -eq 1 ]; then
                 AUDIO="${AUDLIST[0]}"
               else
                 : > /tmp/audio_concat.txt
