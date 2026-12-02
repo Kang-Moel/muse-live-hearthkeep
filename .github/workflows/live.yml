@@ -17,6 +17,13 @@
 name: live
 
 on:
+  # Jadwal otomatis harian: 23:00 UTC = 06:00 WIB (GitHub cron selalu UTC).
+  # Run jadwal: broadcast dibuat & di-complete OTOMATIS oleh workflow,
+  # durasi dikunci 180 menit (06:00-09:00 WIB), tanpa estafet.
+  # Matikan jadwal: hapus/komentari blok schedule ini, atau set variable
+  # MUSE_LIVE_STOP=true / taruh file state/STOP di Drive.
+  schedule:
+    - cron: "0 23 * * *"
   workflow_dispatch:
     inputs:
       mode:
@@ -96,6 +103,7 @@ jobs:
         env:
           INPUT_MODE: ${{ inputs.mode }}
           INPUT_HANDOFF: ${{ inputs.handoff_minutes }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           CFG="media/muse-config.yaml"
@@ -107,7 +115,13 @@ jobs:
           VBR="$(get '.video_bitrate')";                   VBR="${VBR:-4500k}"
           ABR="$(get '.audio_bitrate')";                   ABR="${ABR:-128k}"
           LOUDNORM="$(get '.loudnorm')";                   LOUDNORM="${LOUDNORM:-false}"
-          HANDOFF="${INPUT_HANDOFF:-$(get '.handoff_minutes')}"; HANDOFF="${HANDOFF:-350}"
+          if [ -n "$INPUT_HANDOFF" ]; then
+            HANDOFF="$INPUT_HANDOFF"
+          elif [ "$EVENT_NAME" = "schedule" ]; then
+            HANDOFF=180   # jadwal harian dikunci 3 jam (06:00-09:00 WIB)
+          else
+            HANDOFF="$(get '.handoff_minutes')"; HANDOFF="${HANDOFF:-350}"
+          fi
           # validasi keras: nilai di luar rentang = gagal sekarang, bukan saat live
           case "$MODE" in video_loop|audio_plus_image|playlist|video_plus_audio) ;; *) echo "::error::mode tidak valid: $MODE"; exit 1;; esac
           if [ "$HANDOFF" -lt 60 ] || [ "$HANDOFF" -gt 350 ]; then echo "::error::handoff_minutes harus 60..350"; exit 1; fi
@@ -183,6 +197,32 @@ jobs:
               [ "$fail" -eq 0 ] || exit 1
               ;;
           esac
+
+      - name: Buat & ikat broadcast otomatis (khusus run jadwal)
+        if: github.event_name == 'schedule' && steps.stopcheck.outputs.stopped != 'true'
+        env:
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+        run: |
+          set -euo pipefail
+          pip install --quiet -r requirements.txt
+          # Pakai ulang stream persisten dari state Drive bila sudah ada;
+          # stream TIDAK dibuat ulang tiap hari (hemat kuota, key stabil).
+          if [ -f state_dl/state/muse-live-state.json ] && jq -e '.stream_id' state_dl/state/muse-live-state.json >/dev/null 2>&1; then
+            cp state_dl/state/muse-live-state.json muse-live-state.json
+            echo "Stream persisten dipakai ulang dari state."
+          else
+            python3 scripts/youtube_live.py create-stream --title "Muse Persistent Stream"
+          fi
+          # create bersifat idempoten: broadcast aktif kemarin yang belum
+          # complete akan dipakai lagi, bukan dibuat dobel.
+          python3 scripts/youtube_live.py create --config media/muse-config.yaml --start-now
+          python3 scripts/youtube_live.py bind
+          # Segarkan salinan state lokal agar langkah stream key membaca
+          # stream_id yang benar di run ini juga.
+          mkdir -p state_dl/state
+          cp muse-live-state.json state_dl/state/muse-live-state.json
 
       - name: Ambil stream key via YouTube API (dari state stream_id)
         if: steps.stopcheck.outputs.stopped != 'true'
@@ -306,6 +346,17 @@ jobs:
               ;;
           esac
           echo "ffmpeg selesai (handoff tercapai atau stream berakhir) pada $(date -u +%FT%TZ)"
+
+      - name: Selesaikan broadcast otomatis (khusus run jadwal)
+        if: github.event_name == 'schedule' && steps.stopcheck.outputs.stopped != 'true'
+        env:
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+        run: |
+          pip install --quiet -r requirements.txt
+          python3 scripts/youtube_live.py complete \
+            || echo "::warning::complete otomatis gagal — selesaikan manual: python scripts\\youtube_live.py complete"
 
       - name: Ringkasan
         if: always()
