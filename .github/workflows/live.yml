@@ -24,7 +24,7 @@ on:
         required: false
         default: ""
         type: choice
-        options: ["", "video_loop", "audio_plus_image", "playlist"]
+        options: ["", "video_loop", "audio_plus_image", "playlist", "video_plus_audio"]
       handoff_minutes:
         description: "Menit sampai estafet (kosongkan = dari config, maks 350)"
         required: false
@@ -109,7 +109,7 @@ jobs:
           LOUDNORM="$(get '.loudnorm')";                   LOUDNORM="${LOUDNORM:-false}"
           HANDOFF="${INPUT_HANDOFF:-$(get '.handoff_minutes')}"; HANDOFF="${HANDOFF:-350}"
           # validasi keras: nilai di luar rentang = gagal sekarang, bukan saat live
-          case "$MODE" in video_loop|audio_plus_image|playlist) ;; *) echo "::error::mode tidak valid: $MODE"; exit 1;; esac
+          case "$MODE" in video_loop|audio_plus_image|playlist|video_plus_audio) ;; *) echo "::error::mode tidak valid: $MODE"; exit 1;; esac
           if [ "$HANDOFF" -lt 60 ] || [ "$HANDOFF" -gt 350 ]; then echo "::error::handoff_minutes harus 60..350"; exit 1; fi
           W="${RES%x*}"; H="${RES#*x}"
           {
@@ -157,6 +157,18 @@ jobs:
               printf '%s\n' "${auds[0]}" > /tmp/main_file.txt
               printf '%s\n' "${imgs[0]}" > /tmp/image_file.txt
               echo "Audio: ${auds[0]} | Gambar: ${imgs[0]}"; probe "${auds[0]}"
+              ;;
+            video_plus_audio)
+              # Visual: 1 file video (boleh bisu — audionya diabaikan/di-mute).
+              # Audio: 1 file mix panjang ATAU banyak file lagu (digabung runner).
+              vids=(media/ready/*.mp4 media/ready/*.mov media/ready/*.mkv media/ready/*.webm)
+              auds=(media/ready/*.mp3 media/ready/*.wav media/ready/*.flac media/ready/*.m4a media/ready/*.ogg)
+              [ "${#vids[@]}" -ge 1 ] || { echo "::error::tidak ada file visual (video) di ready/"; exit 1; }
+              [ "${#auds[@]}" -ge 1 ] || { echo "::error::tidak ada file audio di ready/"; exit 1; }
+              printf '%s\n' "${vids[0]}" > /tmp/main_file.txt
+              printf '%s\n' "${auds[@]}" > /tmp/audio_files.txt
+              echo "Visual: ${vids[0]} | Audio (${#auds[@]} file): ${auds[*]}"
+              probe "${vids[0]}"
               ;;
             playlist)
               PL="$(ls media/playlists/*.txt 2>/dev/null | head -n1 || true)"
@@ -258,6 +270,31 @@ jobs:
                 -vf "scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2,format=yuv420p" \
                 -c:v libx264 -preset veryfast -tune stillimage -b:v "$VBR" -g $((FPS*2)) \
                 -c:a aac -b:a "$ABR" -ar 44100 "${AFILTER[@]}" -shortest -f flv "$RTMP" || true
+              ;;
+            video_plus_audio)
+              VISUAL="$(cat /tmp/main_file.txt)"
+              # Siapkan satu file audio utuh: file tunggal dipakai langsung;
+              # banyak file DIGABUNG DULU jadi satu (stream_loop pada concat
+              # terbukti tidak mengulang — pelajaran KM LiveStudio), baru di-loop.
+              mapfile -t AUDLIST < /tmp/audio_files.txt
+              if [ "${#AUDLIST[@]}" -eq 1 ]; then
+                AUDIO="${AUDLIST[0]}"
+              else
+                : > /tmp/audio_concat.txt
+                for f in "${AUDLIST[@]}"; do printf "file '%s'\n" "$(realpath "$f")" >> /tmp/audio_concat.txt; done
+                ffmpeg -hide_banner -loglevel warning -f concat -safe 0 -i /tmp/audio_concat.txt \
+                  -c:a aac -b:a "$ABR" -ar 44100 /tmp/audio_merged.m4a \
+                  || { echo "::error::gagal menggabungkan file audio"; exit 1; }
+                AUDIO="/tmp/audio_merged.m4a"
+              fi
+              echo "Streaming visual '$VISUAL' + audio '$AUDIO'"
+              # Visual di-loop, audio di-loop, audio visual asli diabaikan (-map).
+              timeout "$SECONDS_LIMIT" ffmpeg -hide_banner -loglevel warning \
+                -re -stream_loop -1 -i "$VISUAL" -re -stream_loop -1 -i "$AUDIO" \
+                -map 0:v:0 -map 1:a:0 \
+                -vf "scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2,fps=${FPS}" \
+                -c:v libx264 -preset veryfast -b:v "$VBR" -maxrate "$VBR" -bufsize 9000k -g $((FPS*2)) -pix_fmt yuv420p \
+                -c:a aac -b:a "$ABR" -ar 44100 "${AFILTER[@]}" -f flv "$RTMP" || true
               ;;
             playlist)
               # selalu re-encode: aman untuk file campuran codec/resolusi/sample-rate
