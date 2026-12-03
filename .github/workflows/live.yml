@@ -228,6 +228,22 @@ jobs:
           mkdir -p state_dl/state
           cp muse-live-state.json state_dl/state/muse-live-state.json
 
+      - name: Pasang thumbnail bawaan (khusus run jadwal)
+        if: github.event_name == 'schedule' && steps.stopcheck.outputs.stopped != 'true'
+        env:
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+        run: |
+          set -uo pipefail
+          THUMB="$(yq -r '.default_thumbnail // ""' media/muse-config.yaml)"
+          if [ -n "$THUMB" ] && [ -f "media/$THUMB" ]; then
+            python3 scripts/youtube_live.py thumbnail --file "media/$THUMB" \
+              || echo "::warning::pasang thumbnail gagal — live tetap jalan tanpa thumbnail bawaan"
+          else
+            echo "Tidak ada thumbnail bawaan ($THUMB) — dilewati."
+          fi
+
       - name: Ambil stream key via YouTube API (dari state stream_id)
         if: steps.stopcheck.outputs.stopped != 'true'
         id: streamkey
