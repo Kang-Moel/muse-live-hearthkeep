@@ -9,6 +9,7 @@ Perintah:
   transition      Pindah status broadcast: testing | live | complete
   status          Tampilkan status broadcast + stream + health
   thumbnail       Set thumbnail broadcast dari file jpg/png
+  categorize      Pasang categoryId + tags dari --config ke video broadcast (videos.update)
   complete        Akhiri broadcast (= transition complete, dengan cek status)
   list            Daftar broadcast milik channel
   print-ingestion-key  (dipakai workflow) cetak stream key untuk stream_id — JANGAN
@@ -262,6 +263,31 @@ def cmd_thumbnail(args, yt, state):
     print(f"Thumbnail terpasang untuk broadcast {bid} dari {args.file}")
 
 
+def cmd_categorize(args, yt, state):
+    bid = pick_id(args, state, "broadcast_id", args.broadcast)
+    cfg = load_config(args.config) if args.config else {}
+    cat = str(cfg.get("category_id") or "")
+    tags = cfg.get("tags") or []
+    if not cat and not tags:
+        print("Tidak ada category_id/tags di config \u2014 dilewati.")
+        return
+    r = call(yt.videos().list, part="snippet", id=bid)
+    items = r.get("items", [])
+    if not items:
+        sys.exit(f"Video {bid} tidak ditemukan.")
+    snip = items[0]["snippet"]
+    # videos.update menuntut snippet utuh: title + description + categoryId.
+    body = {"id": bid, "snippet": {
+        "title": snip["title"],
+        "description": snip.get("description", ""),
+        "categoryId": cat or snip.get("categoryId", "10"),
+    }}
+    if tags:
+        body["snippet"]["tags"] = [str(t) for t in tags]
+    call(yt.videos().update, part="snippet", body=body)
+    print(f"Kategori {body['snippet']['categoryId']} + {len(tags)} tags terpasang ke broadcast {bid}.")
+
+
 def cmd_list(args, yt, state):
     r = call(yt.liveBroadcasts().list, part="snippet,status",
              broadcastStatus="all", maxResults=args.max, mine=True)
@@ -301,6 +327,7 @@ def main():
     s = sub.add_parser("complete"); s.add_argument("--broadcast")
     s = sub.add_parser("status"); s.add_argument("--broadcast"); s.add_argument("--stream")
     s = sub.add_parser("thumbnail"); s.add_argument("--broadcast"); s.add_argument("--file", required=True)
+    s = sub.add_parser("categorize"); s.add_argument("--broadcast"); s.add_argument("--config")
     s = sub.add_parser("list"); s.add_argument("--max", type=int, default=10)
     s = sub.add_parser("print-ingestion-key"); s.add_argument("--stream")
 
@@ -310,7 +337,7 @@ def main():
     {
         "create-stream": cmd_create_stream, "create": cmd_create, "bind": cmd_bind,
         "transition": cmd_transition, "complete": cmd_complete, "status": cmd_status,
-        "thumbnail": cmd_thumbnail, "list": cmd_list,
+        "thumbnail": cmd_thumbnail, "categorize": cmd_categorize, "list": cmd_list,
         "print-ingestion-key": cmd_print_ingestion_key,
     }[args.cmd](args, yt, state)
 

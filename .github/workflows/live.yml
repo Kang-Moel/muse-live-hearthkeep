@@ -244,6 +244,16 @@ jobs:
             echo "Tidak ada thumbnail bawaan ($THUMB) — dilewati."
           fi
 
+      - name: Pasang kategori & tags dari config (khusus run jadwal)
+        if: github.event_name == 'schedule' && steps.stopcheck.outputs.stopped != 'true'
+        env:
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+        run: |
+          python3 scripts/youtube_live.py categorize --config media/muse-config.yaml \
+            || echo "::warning::pasang kategori/tags gagal \u2014 live tetap jalan"
+
       - name: Ambil stream key via YouTube API (dari state stream_id)
         if: steps.stopcheck.outputs.stopped != 'true'
         id: streamkey
